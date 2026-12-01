@@ -1,0 +1,46 @@
+name: Bug report
+description: A connector does not keep the index in step with its source.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ⚠ **A credential in a log, `/status` or `/metrics`, or a document reaching a layer it should not?**
+        Don't open an issue — [report it privately](https://github.com/nacre-work/connectors/security/advisories/new), or see the [security policy](https://github.com/nacre-work/connectors/security/policy).
+  - type: dropdown
+    attributes:
+      label: Connector
+      options: [git, s3, sql, drive, mongo, imap, Kit / sync engine, Other / not sure]
+    validations: { required: true }
+  - type: input
+    attributes:
+      label: Versions
+      description: The connector image tag and the Nacre core version it talks to.
+      placeholder: connectors 0.2.2, core 0.41.0
+    validations: { required: true }
+  - type: dropdown
+    attributes:
+      label: What went wrong
+      options:
+        - A document the source has is not in the index
+        - A change in the source did not reach the index
+        - A document the source dropped is still in the index
+        - A document was removed that the source still has
+        - It does not start, or refuses its configuration
+        - Exit code, /status or /metrics is wrong
+        - Something else
+    validations: { required: true }
+  - type: textarea
+    attributes: { label: What happens }
+    validations: { required: true }
+  - type: textarea
+    attributes: { label: What you expected }
+  - type: textarea
+    attributes:
+      label: Steps to reproduce
+      description: The source, the mapping variables and the edit that shows it. Keep it minimal. Strip credentials, connection strings and document contents.
+  - type: textarea
+    attributes:
+      label: Sweep log
+      description: The sweep's log line and `/status`. Strip credentials and document contents.
+      render: shell
