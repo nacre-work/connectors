@@ -1,0 +1,42 @@
+name: New connector
+description: Propose a connector for a source that is not here yet.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A connector is not written until `scripts/ci/live.sh` has watched its add, its change and its removal
+        arrive in a search against a real Nacre. So the questions worth settling before any code are the three below:
+        what the source offers as an identity, a version and a complete listing.
+
+        Nacre already takes documents pushed over its API, MCP, SDK and CLI — a connector is that sync written
+        once for a source many deployments have.
+  - type: input
+    attributes:
+      label: Source
+      placeholder: Confluence, SharePoint, a Postgres logical replication slot…
+    validations: { required: true }
+  - type: textarea
+    attributes:
+      label: Identity
+      description: What names one document stably across sweeps — a path, a key, a message id?
+    validations: { required: true }
+  - type: textarea
+    attributes:
+      label: Version
+      description: What changes when the document changes, without downloading it — an ETag, a hash, a modified time? Or nothing, so the version is a hash of the content?
+    validations: { required: true }
+  - type: textarea
+    attributes:
+      label: Complete listing
+      description: How does a sweep list everything, and how does it know the listing finished? Removal is decided only by a complete listing.
+    validations: { required: true }
+  - type: textarea
+    attributes:
+      label: Running it in CI
+      description: Is there an emulator, a container or a stub that `live.sh` could edit between runs without an account or a credential?
+  - type: checkboxes
+    attributes:
+      label: Contributing
+      options:
+        - label: I would like to write it, and I have read [CONTRIBUTING.md](https://github.com/nacre-work/connectors/blob/main/CONTRIBUTING.md), including the CLA.
