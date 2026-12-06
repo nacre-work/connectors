@@ -127,6 +127,14 @@ describe('the REST client', () => {
     expect(exported?.url.searchParams.get('mimeType')).toBe('application/x-docx')
   })
 
+  it('escapes a backslash in a folder id before it escapes a quote, so neither can reach the query unescaped', async () => {
+    const api = fakeApi([{ files: [] }])
+    const drive = googleDrive({ key, subject: undefined, api: 'https://api.example', tokenUrl: TOKEN_URL, sharedDrive: undefined, fetch: api.call })
+    for await (const _ of drive.children("a\\b'c")) void _
+    const listing = api.requests.find((r) => r.url.pathname === '/drive/v3/files')
+    expect(listing?.url.searchParams.get('q')).toBe("'a\\\\b\\'c' in parents and trashed=false")
+  })
+
   it('confines a shared drive\'s listing to that drive', async () => {
     const api = fakeApi([{ files: [] }])
     const drive = googleDrive({ key, subject: undefined, api: 'https://api.example', tokenUrl: TOKEN_URL, sharedDrive: 'drive-9', fetch: api.call })
