@@ -156,7 +156,7 @@ export function googleDrive(o: GoogleDriveOptions): Drive {
       let pageToken: string | undefined
       do {
         const res = await get('/drive/v3/files', {
-          q: `'${folderId.replace(/'/g, "\\'")}' in parents and trashed=false`,
+          q: `'${folderId.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}' in parents and trashed=false`,
           fields: FIELDS,
           pageSize: '1000',
           supportsAllDrives: 'true',
