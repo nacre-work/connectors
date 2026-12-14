@@ -8,7 +8,7 @@
   "scripts": { "build": "tsc -b" },
   "dependencies": {
     "@nacre.work/connector-kit": "workspace:*",
-    "mysql2": "^3.26.0",
+    "mysql2": "^3.26.4",
     "pg": "^8.23.1",
     "pg-cursor": "^2.22.1"
   },

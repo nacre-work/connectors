@@ -23,12 +23,12 @@
     "@types/node": "^24.19.4",
     "eslint": "^10.16.0",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.74.0",
+    "typescript-eslint": "^8.75.0",
     "vitest": "^5.1.2"
   },
   "pnpm": {
     "overrides": {
-      "minimatch@<11.0.1": "11.0.9"
+      "minimatch@<11.0.10": "11.0.10"
     }
   }
 }

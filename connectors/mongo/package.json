@@ -8,7 +8,7 @@
   "scripts": { "build": "tsc -b" },
   "dependencies": {
     "@nacre.work/connector-kit": "workspace:*",
-    "mongodb": "^7.9.1"
+    "mongodb": "^7.10.0"
   },
   "devDependencies": { "@types/node": "^24.19.4" },
   "engines": { "node": ">=24" }
