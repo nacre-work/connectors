@@ -243,7 +243,7 @@ old.** `docker-compose.live.yml` named core 0.27.0 because the kit's SDK was
 `^0.27.0` — which on a 0.x version admits 0.27 and nothing else — and nothing
 compared the two: this file said the live run used "the core's published
 images at the version the kit's SDK pins", true by coincidence and held by
-nobody. The SDK is `^0.41.5`, the stack runs 0.41.5, and `lint:core-pin`
+nobody. The SDK is `^0.41.7`, the stack runs 0.41.7, and `lint:core-pin`
 refuses a core image the SDK does not resolve to, or a stack that names none.
 `live.sh`'s own `contract===1` was the same shape one file over — a second
 literal for a number `status.ts` declares — and it reads the declaration now.
