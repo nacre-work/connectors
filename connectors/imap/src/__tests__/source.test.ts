@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { compile, compileMapping, State, sweep, type Index, type Mapped } from '@nacre.work/connector-kit'
 import { simpleParser } from 'mailparser'
 import { describe, expect, it } from 'vitest'
-import { headerFields, ImapSource, parseImapUrl, parseSince, type Folder, type Mailbox, type MailboxMessage } from '../source.js'
+import { headerFields, ImapSource, namespaceOf, parseImapUrl, parseSince, type Folder, type Mailbox, type MailboxMessage } from '../source.js'
 
 /**
  * A folder in memory over raw RFC 822 messages: the listing describes each
@@ -132,10 +132,13 @@ const quiet = { skipped: () => undefined, failed: () => undefined, paused: () =>
 const provenance = { connector: 'imap', source: 'memory' }
 const state = () => new State(join(mkdtempSync(join(tmpdir(), 'imap-')), 'state.sqlite'))
 
+const NS = namespaceOf('alice', 'INBOX')
+
 function source(mailbox: Mailbox, o: { since?: string; layer?: string; attachments?: boolean } = {}) {
   return new ImapSource({
     mailbox,
     folder: 'INBOX',
+    namespace: NS,
     since: parseSince(o.since ?? ''),
     layer: compile(o.layer ?? '${header_x_layer}', 'IMAP_LAYER'),
     title: compile('${subject|(no subject)}', 'IMAP_TITLE'),
@@ -169,29 +172,29 @@ describe('the three verbs over a folder', () => {
 
     const first = await sweep({ source: source(box), mapping, index, state: st, provenance, report })
     expect(first).toMatchObject({ complete: true, added: 3, skipped: { binary: 1, oversize: 1, missing_field: 1 } })
-    expect(skipped.sort()).toEqual(['binary:leave-1@example.com/chart.png', 'missing_field:nolayer-1@example.com', 'oversize:big-1@example.com'])
+    expect(skipped.sort()).toEqual([`binary:${NS}:leave-1@example.com/chart.png`, `missing_field:${NS}:nolayer-1@example.com`, `oversize:${NS}:big-1@example.com`])
     // One download per message read: the message with two attachments was
     // read once, the oversize one never, the unrouted one never.
     expect(box.downloads).toEqual([1, code])
 
     const byId = Object.fromEntries(index.adds.map((d) => [d.externalId, d]))
-    expect(byId['leave-1@example.com']).toMatchObject({
+    expect(byId[`${NS}:leave-1@example.com`]).toMatchObject({
       layer: 'handbook',
       title: 'leave.md',
       content: 'The word alphaleave appears only in this message.',
       metadata: { folder: 'INBOX', message_id: 'leave-1@example.com', from: 'alice@example.com', date: '2026-06-01T10:00:00.000Z', filename: '' },
     })
     // HTML only: the parser's text of it.
-    expect(byId['code-1@example.com']).toMatchObject({ layer: 'code', content: 'export const codeword = "betacode"' })
+    expect(byId[`${NS}:code-1@example.com`]).toMatchObject({ layer: 'code', content: 'export const codeword = "betacode"' })
     // The attachment: bytes under the type its name says, the message's layer, its own title.
-    expect(byId['leave-1@example.com/budget.docx']).toMatchObject({
+    expect(byId[`${NS}:leave-1@example.com/budget.docx`]).toMatchObject({
       layer: 'handbook',
       title: 'budget.docx',
       contentType: DOCX,
       content: undefined,
       metadata: { message_id: 'leave-1@example.com', filename: 'budget.docx' },
     })
-    expect(byId['leave-1@example.com/budget.docx']?.bytes).toEqual(DOCX_BYTES)
+    expect(byId[`${NS}:leave-1@example.com/budget.docx`]?.bytes).toEqual(DOCX_BYTES)
 
     // Nothing moved: nothing downloaded.
     box.downloads.length = 0
@@ -215,7 +218,7 @@ describe('the three verbs over a folder', () => {
     )
     const third = await sweep({ source: source(box), mapping, index, state: st, provenance, report: quiet })
     expect(third).toMatchObject({ added: 0, changed: 1, unchanged: 2, removed: 0 })
-    expect(index.adds.at(-1)).toMatchObject({ externalId: 'leave-1@example.com', content: 'The word gammaleave replaced the old one.' })
+    expect(index.adds.at(-1)).toMatchObject({ externalId: `${NS}:leave-1@example.com`, content: 'The word gammaleave replaced the old one.' })
     expect(index.removes).toEqual([])
 
     // A message that left the folder.
@@ -259,7 +262,7 @@ describe('the three verbs over a folder', () => {
     )
     const items = []
     for await (const item of source(box, { attachments: false }).list()) items.push(item.id)
-    expect(items).toEqual(['m1@example.com'])
+    expect(items).toEqual([`${NS}:m1@example.com`])
   })
 
   it('lists only messages on or after IMAP_SINCE, so moving the date removes what fell behind it', async () => {
@@ -282,7 +285,7 @@ describe('the three verbs over a folder', () => {
     for await (const item of source(box, { layer: '${header_x_layer}-${to_user}' }).list()) items.push(item)
     expect(items).toHaveLength(1)
     expect(items[0]).toMatchObject({
-      id: `1700000000:${String(uid)}`,
+      id: `${NS}:#1700000000:${String(uid)}`,
       version: `1700000000:${String(uid)}`,
       fields: {
         layer: 'handbook-team',

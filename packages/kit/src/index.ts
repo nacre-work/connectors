@@ -3,11 +3,14 @@ export { compile, MissingField, TemplateError, type Fields, type Template } from
 export { globToRegExp, matchesGlob } from './glob.js'
 export { parseGlobs, parseLayerRules, pathFields, type LayerRule } from './paths.js'
 export { log, redactUrl } from './log.js'
+export { readCapped } from './read.js'
 export { State, type DocumentRow } from './state.js'
 export {
   compileMapping,
   contentHash,
   IndexRefusal,
+  ItemUnreadable,
+  Skipped,
   sweep,
   type Index,
   type Item,

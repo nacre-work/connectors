@@ -31,11 +31,25 @@ export function redactUrl(value: string): string {
     const url = new URL(value)
     url.username = ''
     url.password = ''
-    return withoutCredentialParams(url.toString())
+    return withoutCredentialParams(masked(value) ?? url.toString())
   } catch {
     const m = /^([a-z][a-z0-9+.-]*:\/\/)([^/?#]*)@(.*)$/is.exec(value)
-    return withoutCredentialParams(m === null ? value : `${m[1] ?? ''}${m[3] ?? ''}`)
+    return withoutCredentialParams(masked(value) ?? (m === null ? value : `${m[1] ?? ''}${m[3] ?? ''}`))
   }
+}
+
+/**
+ * A password written with a bare `/`, `?` or `#` ends the authority early, so
+ * the parser takes `user:12` for a host and port and leaves the rest of the
+ * secret in the path. Which of the two was meant cannot be told apart, so a
+ * value shaped that way — a `:` before the first of those, an `@` after it and
+ * none before — is not published at all.
+ */
+function masked(value: string): string | undefined {
+  const m = /^([a-z][a-z0-9+.-]*:\/\/)([^/?#]*)([/?#].*)$/is.exec(value)
+  if (m === null) return undefined
+  const [, scheme = '', authority = '', rest = ''] = m
+  return authority.replace(/^\[[^\]]*\]/, '').includes(':') && !authority.includes('@') && rest.includes('@') ? `${scheme}[redacted]` : undefined
 }
 
 /**
@@ -53,7 +67,8 @@ export function redactUrl(value: string): string {
  * operator wrote.
  */
 const CREDENTIAL_PARAM = /pass|pwd|secret|token|signature|credential|api[-_]?key/i
-const BARE_CREDENTIAL_PARAM = new Set(['key', 'sig', 'auth'])
+// `ssl`: the MySQL drivers take a JSON object there, private key and all.
+const BARE_CREDENTIAL_PARAM = new Set(['key', 'sig', 'auth', 'ssl'])
 
 function withoutCredentialParams(value: string): string {
   const q = value.indexOf('?')

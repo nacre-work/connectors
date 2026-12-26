@@ -18,7 +18,7 @@ also reads:
 
 | variable | meaning | default |
 |---|---|---|
-| `GIT_URL` | What to clone: `https://`, `ssh://` or a path | required |
+| `GIT_URL` | What to clone: `https://`, `ssh://` or a path. A change is applied to the existing mirror on the next start. A credential written into an `https://` URL is taken out and handed to git like `GIT_TOKEN`, which wins | required |
 | `GIT_REF` | A branch or tag. Unset means the remote's `HEAD` | unset |
 | `GIT_TOKEN` | A token for an `https://` remote, handed to git through a credential helper — never on a command line, never in the mirror's config | unset |
 | `GIT_USERNAME` | The username that token is presented with | `x-access-token` |

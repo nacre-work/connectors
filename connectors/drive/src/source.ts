@@ -33,6 +33,7 @@ import {
   contentTypeForExtension,
   matchesGlob,
   pathFields,
+  Skipped,
   type Fields,
   type Item,
   type LayerRule,
@@ -57,10 +58,13 @@ export interface DriveFile {
 export interface Drive {
   /** The direct children of a folder — every page of them. A page that fails throws, which ends the sweep without removal. */
   children(folderId: string): AsyncIterable<DriveFile>
-  /** A native file's bytes (`alt=media`). */
-  download(fileId: string): Promise<Uint8Array>
-  /** A Google document's bytes in the format asked for (`files.export`). */
-  export(fileId: string, mimeType: string): Promise<Uint8Array>
+  /**
+   * A native file's bytes (`alt=media`), or `undefined` where there are more
+   * than `maxBytes`. A refusal about this one file is an `ItemUnreadable`.
+   */
+  download(fileId: string, maxBytes: number): Promise<Uint8Array | undefined>
+  /** A Google document's bytes in the format asked for (`files.export`), under the same two rules. */
+  export(fileId: string, mimeType: string, maxBytes: number): Promise<Uint8Array | undefined>
 }
 
 export const FOLDER = 'application/vnd.google-apps.folder'
@@ -104,15 +108,18 @@ export class DriveSource implements Source {
     if (seen.has(folderId)) return
     seen.add(folderId)
     for await (const file of this.o.drive.children(folderId)) {
+      // Drive allows a `/` inside a name, which would read as a folder that is
+      // not there — and make one file's path another's.
+      const own = file.name.replaceAll('/', '%2F')
       if (file.mimeType === FOLDER) {
-        yield* this.walk(file.id, `${prefix}${file.name}/`, seen)
+        yield* this.walk(file.id, `${prefix}${own}/`, seen)
         continue
       }
       // A Google document is named after what it exports to, so the path the
       // rules see, the external id and the file the index receives agree on
       // the extension.
-      const exported = EXPORTS[file.mimeType]
-      const name = exported !== undefined && !file.name.toLowerCase().endsWith(`.${exported.extension}`) ? `${file.name}.${exported.extension}` : file.name
+      const exported = exportOf(file.mimeType)
+      const name = exported !== undefined && !own.toLowerCase().endsWith(`.${exported.extension}`) ? `${own}.${exported.extension}` : own
       const path = `${prefix}${name}`
       if (!this.o.include.some((g) => matchesGlob(path, g))) continue
       if (this.o.exclude.some((g) => matchesGlob(path, g))) continue
@@ -129,11 +136,11 @@ export class DriveSource implements Source {
       // rather than guessed into a layer.
       const rule = this.o.rules.find((r) => matchesGlob(path, r.glob))
       if (rule === undefined) {
-        yield { id: file.id, fields: { ...fields, skip: 'unmapped', skip_detail: 'no layer rule matches' } }
+        yield { id: file.id, skip: new Skipped('unmapped', 'no layer rule matches'), fields }
         continue
       }
       if (exported === undefined && GOOGLE_TYPE.test(file.mimeType)) {
-        yield { id: file.id, fields: { ...fields, skip: 'unmapped', skip_detail: `${file.mimeType} exports to nothing the index reads` } }
+        yield { id: file.id, skip: new Skipped('unmapped', `${file.mimeType} exports to nothing the index reads`), fields }
         continue
       }
       fields['layer'] = rule.layer.render(fields)
@@ -142,34 +149,38 @@ export class DriveSource implements Source {
     }
   }
 
-  async fetch(item: Item): Promise<Fields> {
-    if (typeof item.fields['skip'] === 'string') return {}
+  async fetch(item: Item): Promise<Fields | Skipped> {
     const mimeType = String(item.fields['mime_type'] ?? '')
+    const tooBig = (what: string): Skipped => new Skipped('oversize', `${what}, DRIVE_MAX_BYTES is ${String(this.o.maxBytes)}`)
 
-    const exported = EXPORTS[mimeType]
+    const exported = exportOf(mimeType)
     if (exported !== undefined) {
-      const bytes = await this.o.drive.export(item.id, exported.contentType)
+      const bytes = await this.o.drive.export(item.id, exported.contentType, this.o.maxBytes)
       // After the export, because there was no size to ask before it.
-      if (bytes.byteLength > this.o.maxBytes) {
-        return { skip: 'oversize', skip_detail: `${String(bytes.byteLength)} bytes once exported, DRIVE_MAX_BYTES is ${String(this.o.maxBytes)}` }
-      }
+      if (bytes === undefined || bytes.byteLength > this.o.maxBytes) return tooBig('too large once exported')
       return { bytes, content_type: exported.contentType }
     }
 
     const size = Number(item.fields['size'] ?? 0)
     // Before the download, because the listing already said how big it is.
-    if (size > this.o.maxBytes) return { skip: 'oversize', skip_detail: `${String(size)} bytes, DRIVE_MAX_BYTES is ${String(this.o.maxBytes)}` }
+    if (size > this.o.maxBytes) return tooBig(`${String(size)} bytes`)
 
-    const bytes = await this.o.drive.download(item.id)
+    const bytes = await this.o.drive.download(item.id, this.o.maxBytes)
+    if (bytes === undefined) return tooBig('grew since the listing')
     const binaryType = contentTypeForExtension(String(item.fields['ext'] ?? '')) ?? binaryContentType(mimeType)
     if (binaryType !== undefined) return { bytes, content_type: binaryType }
 
     try {
       return { content: new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
     } catch {
-      return { skip: 'binary', skip_detail: `not UTF-8 text and not a format the index reads (${mimeType || 'no mime type'})` }
+      return new Skipped('binary', `not UTF-8 text and not a format the index reads (${mimeType || 'no mime type'})`)
     }
   }
+}
+
+/** An own key only: a file's type is its uploader's to say, and `constructor` is not an export. */
+function exportOf(mimeType: string): (typeof EXPORTS)[string] | undefined {
+  return Object.hasOwn(EXPORTS, mimeType) ? EXPORTS[mimeType] : undefined
 }
 
 /**

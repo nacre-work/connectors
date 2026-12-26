@@ -7,17 +7,24 @@
  * reads as a file.
  *
  * Identity and version are deliberately two different things. A message's
- * **identity is its `Message-ID`**, the header a sender writes once and that
- * survives every move, copy and re-append; a message with none falls back to
- * `uidvalidity:uid`, which is as stable as the folder is. Its **version is
- * `uidvalidity:uid`**: a message never changes in place, but mail clients
- * re-append a corrected copy under the same `Message-ID` — a draft saved
- * again, a note edited in an app that stores notes as mail — and under this
- * split that is a *change* to one document rather than a removal and an add
- * of two. A message that left the folder is a document that leaves the index.
- * And a changed `UIDVALIDITY` — a folder rebuilt by the server — re-versions
- * every message, which is correct and costs one download each: the content
- * hash still decides whether the index is touched, and it is not.
+ * **identity is its `Message-ID`** within its mailbox and folder, and its
+ * **version is `uidvalidity:uid`**: a message never changes in place, but mail
+ * clients re-append a corrected copy under the same `Message-ID` — a draft
+ * saved again, a note edited in an app that stores notes as mail — and under
+ * this split that is a *change* to one document rather than a removal and an
+ * add of two.
+ *
+ * The `Message-ID` is written by whoever sent the message, so it is never
+ * trusted alone. The `external_id` carries a prefix the sender cannot choose
+ * (the mailbox and the folder), and where two messages in the folder claim one
+ * `Message-ID` the lower UID — the earlier arrival — keeps it and the later one
+ * is identified by its own `uidvalidity:uid` as well. A message with none is
+ * identified by that alone.
+ *
+ * A message that left the folder is a document that leaves the index. And a
+ * changed `UIDVALIDITY` — a folder rebuilt by the server — re-versions every
+ * message, which costs one download each: the content hash still decides
+ * whether the index is touched.
  *
  * The listing never downloads; `fetch` downloads a message's source once per
  * sweep and parses it, keeping the parse for the attachment items that follow
@@ -25,12 +32,15 @@
  * The parser is `mailparser`; the IMAP client is behind the `Mailbox` port and
  * lives in `imap.ts`, so the suite drives this source over a folder in memory.
  */
+import { createHash } from 'node:crypto'
 import { simpleParser, type ParsedMail } from 'mailparser'
 import {
   binaryContentType,
   ConfigError,
   contentTypeForExtension,
+  log,
   MissingField,
+  Skipped,
   type Fields,
   type Item,
   type Source,
@@ -78,8 +88,27 @@ export interface Mailbox {
   open(): Promise<Folder>
 }
 
+/**
+ * The prefix of every `external_id` from one mailbox folder. The login is
+ * hashed rather than written, because an `external_id` is readable by everybody
+ * who can read the layer; the host is left out, so moving a mailbox to another
+ * server does not rename every document.
+ */
+export function namespaceOf(user: string, folder: string): string {
+  return `imap:${createHash('sha256').update(user).digest('hex').slice(0, 8)}:${escaped(folder, /[%/#:]/g)}`
+}
+
+/** `/` separates an attachment's name and `#` a repeated claim, so neither may arrive inside a part. */
+function escaped(value: string, which = /[%/#]/g): string {
+  return value.replace(which, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
+}
+
 export interface ImapSourceOptions {
   readonly mailbox: Mailbox
+  /** `namespaceOf` the login and the folder. */
+  readonly namespace: string
+  /** The layers a template that reads the message may name; anything else is skipped. */
+  readonly allowedLayers?: ReadonlySet<string> | undefined
   /** The folder's name, for the fields and the metadata. */
   readonly folder: string
   /** Only messages on or after it are listed; an older one is not in the listing and is treated as gone. */
@@ -103,9 +132,24 @@ export class ImapSource implements Source {
     this.#folder = folder
     this.#parsed = undefined
     try {
+      /** The `Message-ID`s taken in this listing, which runs from the lowest UID up. */
+      const held = new Set<string>()
+      /** The former names handed out: the bare `Message-ID` this connector used to send. */
+      const adopted = new Set<string>()
+      const former = (name: string): Pick<Item, 'former'> => {
+        if (adopted.has(name)) return {}
+        adopted.add(name)
+        return { former: { id: name } }
+      }
       for await (const message of folder.messages(this.o.since)) {
         const version = `${folder.uidValidity}:${String(message.uid)}`
-        const id = message.messageId === undefined ? version : bareMessageId(message.messageId)
+        const messageId = message.messageId === undefined ? undefined : bareMessageId(message.messageId)
+        const repeated = messageId !== undefined && held.has(messageId)
+        if (messageId !== undefined) held.add(messageId)
+        if (repeated) log('a second message claims a Message-ID; it is kept apart by its UID', { folder: this.o.folder, uid: message.uid })
+        const claim = messageId === undefined ? '' : escaped(messageId)
+        const id = `${this.o.namespace}:${claim}${messageId === undefined || repeated ? `#${version}` : ''}`
+        const legacy = repeated ? undefined : (messageId ?? version)
         const fields: Record<string, unknown> = {
           ...headerFields(message.headers),
           id,
@@ -113,7 +157,7 @@ export class ImapSource implements Source {
           uidvalidity: folder.uidValidity,
           folder: this.o.folder,
           size: message.size,
-          ...(message.messageId === undefined ? {} : { message_id: id }),
+          ...(messageId === undefined ? {} : { message_id: messageId }),
           ...(message.subject === undefined ? {} : { subject: message.subject }),
           ...(message.from[0]?.address === undefined ? {} : { from: message.from[0].address }),
           ...(message.to[0]?.address === undefined ? {} : { to: message.to[0].address, to_user: localPart(message.to[0].address) }),
@@ -121,7 +165,7 @@ export class ImapSource implements Source {
         }
         // The layer and the title are decided here, from the listing's fields,
         // so an unchanged version never costs a download.
-        yield this.item(id, version, fields, this.o.title)
+        yield { ...this.item(id, version, fields, this.o.title), ...(legacy === undefined ? {} : former(legacy)) }
         if (!this.o.attachments) continue
 
         const named = new Set<string>()
@@ -131,15 +175,17 @@ export class ImapSource implements Source {
           if (named.has(part.filename)) continue
           named.add(part.filename)
           const ext = part.filename.includes('.') ? part.filename.slice(part.filename.lastIndexOf('.') + 1).toLowerCase() : ''
-          const own: Record<string, unknown> = { ...fields, id: `${id}/${part.filename}`, filename: part.filename, ext }
+          const partId = `${id}/${part.filename}`
+          const own: Record<string, unknown> = { ...fields, id: partId, filename: part.filename, ext }
+          const before = legacy === undefined ? {} : former(`${legacy}/${part.filename}`)
           // By the name's extension first, then by the declared type — the
           // type the index must be told, never sniffed.
           const contentType = contentTypeForExtension(ext) ?? binaryContentType(part.contentType)
           if (contentType === undefined) {
-            yield { id: `${id}/${part.filename}`, version, fields: { ...own, skip: 'binary', skip_detail: `${part.contentType} is not a format the index reads as a file` } }
+            yield { id: partId, version, fields: own, skip: new Skipped('binary', `${part.contentType} is not a format the index reads as a file`) }
             continue
           }
-          yield this.item(`${id}/${part.filename}`, version, { ...own, content_type: contentType }, undefined)
+          yield { ...this.item(partId, version, { ...own, content_type: contentType }, undefined), ...before }
         }
       }
     } finally {
@@ -153,29 +199,41 @@ export class ImapSource implements Source {
   private item(id: string, version: string, fields: Record<string, unknown>, title: Template | undefined): Item {
     try {
       const rendered = { ...fields, title: title === undefined ? String(fields['filename']) : title.render(fields) }
-      return { id, version, fields: { ...rendered, layer: this.o.layer.render(rendered) } }
+      const layer = this.o.layer.render(rendered)
+      const placed = { id, version, fields: { ...rendered, layer } }
+      if (this.o.allowedLayers !== undefined && !this.o.allowedLayers.has(layer)) {
+        return { ...placed, skip: new Skipped('unmapped', `IMAP_ALLOWED_LAYERS does not list ${JSON.stringify(layer)}`) }
+      }
+      return placed
     } catch (e) {
       if (e instanceof MissingField) {
-        return { id, version, fields: { ...fields, skip: 'missing_field', skip_detail: `${title === undefined ? 'IMAP_LAYER' : 'IMAP_LAYER or IMAP_TITLE'} reads ${e.field}, which this message does not carry` } }
+        return { id, version, fields, skip: new Skipped('missing_field', `${title === undefined ? 'IMAP_LAYER' : 'IMAP_LAYER or IMAP_TITLE'} reads ${e.field}, which this message does not carry`) }
       }
       throw e
     }
   }
 
-  async fetch(item: Item): Promise<Fields> {
-    if (typeof item.fields['skip'] === 'string') return {}
+  async fetch(item: Item): Promise<Fields | Skipped> {
     const size = Number(item.fields['size'])
     // Before the download, because the listing already said how big it is.
-    if (size > this.o.maxBytes) return { skip: 'oversize', skip_detail: `${String(size)} bytes, IMAP_MAX_BYTES is ${String(this.o.maxBytes)}` }
+    if (size > this.o.maxBytes) return new Skipped('oversize', `${String(size)} bytes, IMAP_MAX_BYTES is ${String(this.o.maxBytes)}`)
 
-    const mail = await this.parsed(Number(item.fields['uid']))
+    let mail: ParsedMail
+    try {
+      mail = await this.parsed(Number(item.fields['uid']))
+    } catch (e) {
+      // A message the parser refuses — a thousand parts, a megabyte of
+      // headers — is that message's doing and nobody else's.
+      if (e instanceof Unparseable) return new Skipped('unreadable', e.message)
+      throw e
+    }
     if (item.fields['filename'] === undefined) {
       // The text part; where there is only HTML, the parser's text of it.
       return { text: mail.text ?? '' }
     }
     const filename = String(item.fields['filename'])
     const part = mail.attachments.find((a) => a.filename === filename)
-    if (part === undefined) return { skip: 'empty', skip_detail: `the structure names an attachment ${JSON.stringify(filename)} the parser did not find` }
+    if (part === undefined) return new Skipped('empty', `the structure names an attachment ${JSON.stringify(filename)} the parser did not find`)
     return { bytes: new Uint8Array(part.content) }
   }
 
@@ -184,11 +242,17 @@ export class ImapSource implements Source {
     if (this.#parsed?.uid === uid) return this.#parsed.mail
     const folder = this.#folder
     if (folder === undefined) throw new Error('fetch outside a listing: the folder is open only while list() runs')
-    const mail = folder.source(uid).then((bytes) => simpleParser(Buffer.from(bytes)))
+    const mail = folder.source(uid).then((bytes) =>
+      simpleParser(Buffer.from(bytes)).catch((e: unknown) => {
+        throw new Unparseable(`the message could not be parsed: ${e instanceof Error ? e.message : String(e)}`)
+      }),
+    )
     this.#parsed = { uid, mail }
     return mail
   }
 }
+
+class Unparseable extends Error {}
 
 /** `<id@host>` → `id@host`: the id, without the brackets the header syntax requires around it. */
 function bareMessageId(header: string): string {
@@ -261,6 +325,27 @@ export function parseImapUrl(value: string): ImapUrl {
     password: decodeURIComponent(url.password),
     folder: folder === '' ? 'INBOX' : folder,
   }
+}
+
+/** The template fields no sender writes. */
+const SERVER_FIELDS = new Set(['folder', 'uid', 'uidvalidity'])
+
+/**
+ * `IMAP_ALLOWED_LAYERS`. Required where `IMAP_LAYER` reads anything of the
+ * message: its headers are the sender's, and without a list the sender picks
+ * which of the layers this account can write receives the message.
+ */
+export function parseAllowedLayers(value: string, layer: Template): ReadonlySet<string> | undefined {
+  const names = value
+    .split(',')
+    .map((n) => n.trim())
+    .filter((n) => n !== '')
+  if (names.length > 0) return new Set(names)
+  const sent = layer.fields.filter((f) => !SERVER_FIELDS.has(f))
+  if (sent.length === 0) return undefined
+  throw new ConfigError(
+    `IMAP_ALLOWED_LAYERS is not set, and IMAP_LAYER reads ${sent.join(', ')}, which the sender of a message writes: list the layers it may name, comma separated`,
+  )
 }
 
 /** `YYYY-MM-DD` → that day, UTC; empty → none. */

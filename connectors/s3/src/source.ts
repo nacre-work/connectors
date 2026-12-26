@@ -20,8 +20,10 @@
 import {
   binaryContentType,
   contentTypeForExtension,
+  ItemUnreadable,
   matchesGlob,
   pathFields,
+  Skipped,
   type Fields,
   type Item,
   type LayerRule,
@@ -38,7 +40,19 @@ export interface StoredObject {
 /** What the source needs of a bucket, and all it needs. */
 export interface ObjectStore {
   list(prefix: string): AsyncIterable<StoredObject>
-  get(key: string): Promise<{ bytes: Uint8Array; contentType: string | undefined }>
+  /** `'oversize'` where the object turns out to be larger than asked for; nothing past the cap is held. */
+  get(key: string, maxBytes: number): Promise<{ bytes: Uint8Array; contentType: string | undefined } | 'oversize'>
+}
+
+/**
+ * The refusals that are about one object: gone since the listing, archived,
+ * encrypted with a key this connector was not given. Everything else — an
+ * expired credential, a throttle, a `5xx`, a socket — is the store, and ends
+ * the sweep.
+ */
+export function isObjectRefusal(e: unknown): boolean {
+  const name = e instanceof Error ? e.name : ''
+  return ['NoSuchKey', 'AccessDenied', 'InvalidObjectState', 'InvalidRequest'].includes(name) || (name.startsWith('KMS.') && !name.includes('Throttl'))
 }
 
 export interface S3SourceOptions {
@@ -58,7 +72,7 @@ export class S3Source implements Source {
     for await (const object of this.o.store.list(this.o.prefix)) {
       // A "folder" placeholder some consoles write; it has no content.
       if (object.key.endsWith('/')) continue
-      const path = object.key.startsWith(this.o.prefix) ? object.key.slice(this.o.prefix.length).replace(/^\/+/, '') : object.key
+      const path = underPrefix(object.key, this.o.prefix)
       if (path === '') continue
       if (!this.o.include.some((g) => matchesGlob(path, g))) continue
       if (this.o.exclude.some((g) => matchesGlob(path, g))) continue
@@ -74,7 +88,7 @@ export class S3Source implements Source {
       // than guessed into a layer.
       const rule = this.o.rules.find((r) => matchesGlob(path, r.glob))
       if (rule === undefined) {
-        yield { id: object.key, fields: { ...fields, skip: 'unmapped', skip_detail: 'no layer rule matches' } }
+        yield { id: object.key, skip: new Skipped('unmapped', 'no layer rule matches'), fields }
         continue
       }
       fields['layer'] = rule.layer.render(fields)
@@ -82,13 +96,21 @@ export class S3Source implements Source {
     }
   }
 
-  async fetch(item: Item): Promise<Fields> {
-    if (typeof item.fields['skip'] === 'string') return {}
+  async fetch(item: Item): Promise<Fields | Skipped> {
     const size = Number(item.fields['size'])
+    const tooBig = (what: string): Skipped => new Skipped('oversize', `${what}, S3_MAX_BYTES is ${String(this.o.maxBytes)}`)
     // Before the download, because the listing already said how big it is.
-    if (size > this.o.maxBytes) return { skip: 'oversize', skip_detail: `${String(size)} bytes, S3_MAX_BYTES is ${String(this.o.maxBytes)}` }
+    if (size > this.o.maxBytes) return tooBig(`${String(size)} bytes`)
 
-    const { bytes, contentType } = await this.o.store.get(item.id)
+    let object
+    try {
+      object = await this.o.store.get(item.id, this.o.maxBytes)
+    } catch (e) {
+      if (!isObjectRefusal(e)) throw e
+      throw new ItemUnreadable(`${(e as Error).name}: ${(e as Error).message}`)
+    }
+    if (object === 'oversize') return tooBig('grew since the listing')
+    const { bytes, contentType } = object
     const declared = contentType?.split(';')[0]?.trim().toLowerCase()
     const binaryType = contentTypeForExtension(String(item.fields['ext'] ?? '')) ?? (declared === undefined ? undefined : binaryContentType(declared))
     if (binaryType !== undefined) return { bytes, content_type: binaryType }
@@ -96,7 +118,18 @@ export class S3Source implements Source {
     try {
       return { content: new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
     } catch {
-      return { skip: 'binary', skip_detail: `not UTF-8 text and not a format the index reads (${declared ?? 'no content type'})` }
+      return new Skipped('binary', `not UTF-8 text and not a format the index reads (${declared ?? 'no content type'})`)
     }
   }
+}
+
+/**
+ * The key as a path below the prefix. Only the one slash a prefix written
+ * without it leaves behind is taken off: stripping every leading slash made
+ * `p//a` and `p/a` one document.
+ */
+function underPrefix(key: string, prefix: string): string {
+  if (prefix === '' || !key.startsWith(prefix)) return key
+  const rest = key.slice(prefix.length)
+  return !prefix.endsWith('/') && rest.startsWith('/') ? rest.slice(1) : rest
 }

@@ -65,14 +65,48 @@ export function driverFor(url: string): Driver {
   return driver
 }
 
-export function openQuery(url: string, statement: string): Query {
-  return driverFor(url) === 'postgres' ? postgresQuery(url, statement) : mysqlQuery(url, statement)
+export type TlsMode = 'verify' | 'off'
+
+/** `SQL_TLS`, refused by name. */
+export function parseTlsMode(value: string): TlsMode {
+  if (value === 'verify' || value === 'off') return value
+  throw new ConfigError(`SQL_TLS is ${JSON.stringify(value)}; it must be verify or off`)
 }
 
-function postgresQuery(url: string, statement: string): Query {
+export interface TlsOptions {
+  readonly rejectUnauthorized: true
+  readonly verifyIdentity?: true
+}
+
+/**
+ * The TLS the connector asks for where nothing else says. Both drivers default
+ * to none, so a password and every row would cross the network readable.
+ * Nothing is added for a server on this host, where the URL states its own
+ * (`sslmode`, `sslrootcert`, `ssl`, …), where `PGSSLMODE` does, or where
+ * `SQL_TLS=off` says the network is trusted.
+ */
+export function tlsFor(url: string, mode: TlsMode): TlsOptions | undefined {
+  const parsed = new URL(url)
+  const driver = driverFor(url)
+  if (mode === 'off') return undefined
+  // Postgres also takes the server from `?host=`; a path there is a local socket.
+  const host = (parsed.searchParams.get('host') ?? parsed.hostname).replace(/^\[|\]$/g, '')
+  if (host === '' || host.startsWith('/') || host === 'localhost' || host === '::1' || /^127\./.test(host)) return undefined
+  const stated = driver === 'postgres' ? ['sslmode', 'ssl', 'sslcert', 'sslkey', 'sslrootcert'] : ['ssl']
+  if (stated.some((name) => parsed.searchParams.has(name))) return undefined
+  if (driver === 'postgres') return process.env['PGSSLMODE'] === undefined ? { rejectUnauthorized: true } : undefined
+  return { rejectUnauthorized: true, verifyIdentity: true }
+}
+
+export function openQuery(url: string, statement: string, mode: TlsMode = 'verify'): Query {
+  const ssl = tlsFor(url, mode)
+  return driverFor(url) === 'postgres' ? postgresQuery(url, statement, ssl) : mysqlQuery(url, statement, ssl)
+}
+
+function postgresQuery(url: string, statement: string, ssl: TlsOptions | undefined): Query {
   return {
     async *rows() {
-      const client = new Client({ connectionString: url })
+      const client = new Client({ connectionString: url, ...(ssl === undefined ? {} : { ssl }) })
       await client.connect()
       try {
         const cursor = client.query(new Cursor<Row>(statement))
@@ -94,7 +128,7 @@ function postgresQuery(url: string, statement: string): Query {
   }
 }
 
-function mysqlQuery(url: string, statement: string): Query {
+function mysqlQuery(url: string, statement: string, ssl: TlsOptions | undefined): Query {
   return {
     async *rows() {
       // The driver reads the parts of the URL and never its scheme, and its
@@ -106,6 +140,7 @@ function mysqlQuery(url: string, statement: string): Query {
         // lost its low digits on the way — the same shape `pg` gives them.
         supportBigNumbers: true,
         bigNumberStrings: true,
+        ...(ssl === undefined ? {} : { ssl }),
       })
       await new Promise<void>((resolve, reject) => connection.connect((e) => (e ? reject(e) : resolve())))
       let ended = false

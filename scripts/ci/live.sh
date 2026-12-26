@@ -140,7 +140,9 @@ sql_prepare() {
   ADDED=2
   MOUNTS=()
   CONNECTOR_ENV=(SQL_URL="postgres://source:source@${SOURCE_PG}/source" "SQL_QUERY=SELECT id, kind, title, body, updated_at FROM documents"
-    'SQL_LAYER=${kind}' 'SQL_CONTENT=${body}' SQL_VERSION=updated_at)
+    'SQL_LAYER=${kind}' 'SQL_CONTENT=${body}' SQL_VERSION=updated_at
+    # The source database has no certificate and is a container beside the stack.
+    SQL_TLS=off)
 }
 sql_change() { psql_source "UPDATE documents SET body = E'$LEAVE2', updated_at = now() WHERE title = 'leave.md'"; }
 sql_remove() { psql_source "DELETE FROM documents WHERE title = 'leave.md'"; }
@@ -233,7 +235,7 @@ imap_prepare() {
   mail send live@example.com a.ts "<code@live>" code "$(printf "$CODE_TS")"
   ADDED=2
   MOUNTS=()
-  CONNECTOR_ENV=(IMAP_URL="imap://live%40example.com:live@${IMAP_HOST}:3143/INBOX" 'IMAP_LAYER=${header_x_layer}')
+  CONNECTOR_ENV=(IMAP_URL="imap://live%40example.com:live@${IMAP_HOST}:3143/INBOX" 'IMAP_LAYER=${header_x_layer}' IMAP_ALLOWED_LAYERS=handbook,code)
 }
 imap_change() { mail delete "<leave@live>"; mail send live@example.com leave.md "<leave@live>" handbook "$(printf "$LEAVE2")"; }
 imap_remove() { mail delete "<leave@live>"; }

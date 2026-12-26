@@ -1,16 +1,23 @@
 {
   "name": "@nacre.work/connector-imap",
-  "version": "0.2.4",
+  "version": "0.3.0",
   "private": true,
   "description": "Syncs a mailbox folder into Nacre layers: a message is a document, a template over its headers picks its layer, an attachment the index reads is a document of its own, a message that left the folder is a removed document",
   "license": "Apache-2.0",
   "type": "module",
-  "scripts": { "build": "tsc -b" },
+  "scripts": {
+    "build": "tsc -b"
+  },
   "dependencies": {
     "@nacre.work/connector-kit": "workspace:*",
-    "imapflow": "^2.12.2",
-    "mailparser": "^3.15.2"
+    "imapflow": "^2.15.1",
+    "mailparser": "^3.15.6"
   },
-  "devDependencies": { "@types/mailparser": "^3.10.0", "@types/node": "^24.19.4" },
-  "engines": { "node": ">=24" }
+  "devDependencies": {
+    "@types/mailparser": "^3.10.0",
+    "@types/node": "^24.19.5"
+  },
+  "engines": {
+    "node": ">=24"
+  }
 }

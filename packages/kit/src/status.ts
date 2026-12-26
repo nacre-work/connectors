@@ -37,6 +37,8 @@ export interface Status {
   }
 }
 
+export const LISTING_FAILED = 'the listing did not complete; the reason is in the connector log'
+
 export class StatusBook {
   #last: SweepReport | null = null
   #running = false
@@ -79,7 +81,10 @@ export class StatusBook {
       layers,
       documents,
       running: this.#running,
-      sweep: this.#last,
+      // The error's own words are a driver's or an API's, and may name an
+      // account, a host or a value from a row. They are in the log; this
+      // endpoint has no authentication.
+      sweep: this.#last?.error === undefined ? this.#last : { ...this.#last, error: LISTING_FAILED },
       sweeps: { complete: this.#complete, incomplete: this.#incomplete },
       totals: { ...this.#totals, skipped: { ...this.#totals.skipped } },
     }

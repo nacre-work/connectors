@@ -142,7 +142,17 @@ mail), which under UID identity is a removal and an add of two documents and
 under `Message-ID` identity is a change to one. A message with no `Message-ID`
 falls back to `uidvalidity:uid`; a folder the server rebuilt re-versions every
 message, and that is correct and cheap, because the hash still decides whether
-the index is touched. The listing reads the **body structure** beside the
+the index is touched. But the sender writes the `Message-ID`, so it is never
+the whole `external_id`: a prefix of mailbox and folder keeps it from naming
+anybody else's document, a second claim in the folder is kept apart by its
+UID, and a document indexed before that keeps the bare id (`Item.former`). The
+same reasoning is `IMAP_ALLOWED_LAYERS`: a header may choose a layer only from
+a list the operator wrote. And the engine holds the general form for every
+source — a field is data (`Skipped` is a class no column can forge), one
+`(layer, external_id)` is claimed once a sweep, and an item that cannot be
+read (`ItemUnreadable`) fails by itself while a failing source still ends the
+sweep.
+The listing reads the **body structure** beside the
 envelope and the headers, so an attachment's name and declared type are known
 without a byte of body downloaded, and an attachment the format table admits
 is a document of its own (`<message id>/<filename>`) in the message's layer —
@@ -243,7 +253,7 @@ old.** `docker-compose.live.yml` named core 0.27.0 because the kit's SDK was
 `^0.27.0` — which on a 0.x version admits 0.27 and nothing else — and nothing
 compared the two: this file said the live run used "the core's published
 images at the version the kit's SDK pins", true by coincidence and held by
-nobody. The SDK is `^0.41.5`, the stack runs 0.41.5, and `lint:core-pin`
+nobody. The SDK is `^0.41.8`, the stack runs 0.41.8, and `lint:core-pin`
 refuses a core image the SDK does not resolve to, or a stack that names none.
 `live.sh`'s own `contract===1` was the same shape one file over — a second
 literal for a number `status.ts` declares — and it reads the declaration now.

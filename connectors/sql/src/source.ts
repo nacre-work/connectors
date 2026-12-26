@@ -28,7 +28,7 @@
  * the other side of that port and nowhere else.
  */
 import { createHash } from 'node:crypto'
-import { ConfigError, type Fields, type Item, type Source } from '@nacre.work/connector-kit'
+import { ConfigError, Skipped, type Fields, type Item, type Source } from '@nacre.work/connector-kit'
 import type { Query, Row } from './db.js'
 
 /**
@@ -96,7 +96,7 @@ export class SqlSource implements Source {
       // with no title has titles rather than skipped rows.
       if (fields['title'] === undefined || fields['title'] === null) fields['title'] = itemId
       if (binary !== undefined) {
-        yield { id: itemId, version, fields: { ...fields, skip: 'binary', skip_detail: `column ${JSON.stringify(binary)} holds bytes; a row is text only` } }
+        yield { id: itemId, version, skip: new Skipped('binary', `column ${JSON.stringify(binary)} holds bytes; a row is text only`), fields }
         continue
       }
       yield { id: itemId, version, fields }

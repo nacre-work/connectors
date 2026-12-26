@@ -201,7 +201,7 @@ describe('the three verbs over a collection', () => {
     for await (const item of source(docs, { id: ['slug'] }).list()) items.push(item)
     expect(items.map((i) => i.id)).toEqual(['people/leave', `_id:${CODE.toHexString()}`])
     expect(items[0]?.fields['doc_id']).toBe('people/leave')
-    expect(items[1]?.fields).toMatchObject({ skip: 'missing_field', skip_detail: 'MONGO_ID names slug, which this document does not carry as a scalar' })
+    expect(items[1]?.skip).toMatchObject({ reason: 'missing_field', detail: 'MONGO_ID names slug, which this document does not carry as a scalar' })
   })
 })
 

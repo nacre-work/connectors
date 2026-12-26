@@ -33,7 +33,7 @@
  * makes carries, which is what lets this file name no driver type at all.
  */
 import { createHash } from 'node:crypto'
-import { ConfigError, type Fields, type Item, type Source } from '@nacre.work/connector-kit'
+import { ConfigError, Skipped, type Fields, type Item, type Source } from '@nacre.work/connector-kit'
 
 /** A document as the driver hands it over: plain keys, BSON values. */
 export type Document = Readonly<Record<string, unknown>>
@@ -58,26 +58,38 @@ export class MongoSource implements Source {
   constructor(private readonly o: MongoSourceOptions) {}
 
   async *list(): AsyncIterable<Item> {
+    let n = 0
     for await (const doc of this.o.collection.find(this.o.filter, this.o.projection)) {
-      const fields = plain(doc) as Record<string, unknown>
-      const id = scalar(at(fields, this.o.id))
-      if (id === undefined) {
-        // `_id` is always there — the projection is refused if it drops it —
-        // so a document without its identity still has a name in the log.
-        const detail = `MONGO_ID names ${this.o.id.join('.')}, which this document does not carry as a scalar`
-        yield { id: `_id:${scalar(fields['_id']) ?? '?'}`, fields: { ...fields, skip: 'missing_field', skip_detail: detail } }
-        continue
+      n += 1
+      let item: Item
+      try {
+        item = this.item(doc)
+      } catch (e) {
+        // One document that cannot be rendered is one document, not the listing.
+        item = { id: `document ${String(n)}`, fields: {}, skip: new Skipped('unreadable', e instanceof Error ? e.message : String(e)) }
       }
-      // The named field where the document carries it; its own hash where
-      // it does not, so a document missing the field is still versioned
-      // rather than mapped on every sweep.
-      const named = this.o.version === undefined ? undefined : scalar(at(fields, this.o.version))
-      const version = named ?? createHash('sha256').update(canonical(doc)).digest('hex')
-      // `doc_id` is the connector's: the identity as rendered, which
-      // `metadata.doc_id` and the default `external_id` read, and it shadows
-      // a document field of that name.
-      yield { id, version, fields: { ...fields, doc_id: id } }
+      yield item
     }
+  }
+
+  private item(doc: Document): Item {
+    const fields = plain(doc) as Record<string, unknown>
+    const id = scalar(at(fields, this.o.id))
+    if (id === undefined) {
+      // `_id` is always there — the projection is refused if it drops it —
+      // so a document without its identity still has a name in the log.
+      const detail = `MONGO_ID names ${this.o.id.join('.')}, which this document does not carry as a scalar`
+      return { id: `_id:${scalar(fields['_id']) ?? '?'}`, skip: new Skipped('missing_field', detail), fields }
+    }
+    // The named field where the document carries it; its own hash where
+    // it does not, so a document missing the field is still versioned
+    // rather than mapped on every sweep.
+    const named = this.o.version === undefined ? undefined : scalar(at(fields, this.o.version))
+    const version = named ?? createHash('sha256').update(canonical(doc)).digest('hex')
+    // `doc_id` is the connector's: the identity as rendered, which
+    // `metadata.doc_id` and the default `external_id` read, and it shadows
+    // a document field of that name.
+    return { id, version, fields: { ...fields, doc_id: id } }
   }
 
   /** Nothing: the listing carried the whole document. */
@@ -102,7 +114,10 @@ function at(fields: Record<string, unknown>, path: readonly string[]): unknown {
 
 type BsonValue = { readonly _bsontype: string } & Record<string, unknown>
 
+/** A value the driver made, never a sub-document that merely has a key of that name. */
 function bsonKind(value: object): string | undefined {
+  const proto: unknown = Object.getPrototypeOf(value)
+  if (proto === Object.prototype || proto === null) return undefined
   const kind = (value as { _bsontype?: unknown })._bsontype
   return typeof kind === 'string' ? kind : undefined
 }
@@ -115,7 +130,8 @@ function bsonKind(value: object): string | undefined {
 export function plain(value: unknown): unknown {
   if (value === null || value === undefined) return null
   if (typeof value !== 'object') return value
-  if (value instanceof Date) return value.toISOString()
+  // A BSON date reaches further than a JavaScript one, and arrives invalid.
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString()
   if (value instanceof RegExp) return value.source
   if (value instanceof Uint8Array) return undefined
   if (Array.isArray(value)) {
@@ -172,7 +188,7 @@ function normalise(value: unknown): unknown {
   if (value === null || value === undefined) return null
   if (typeof value === 'bigint') return String(value)
   if (typeof value !== 'object') return value
-  if (value instanceof Date) return value.toISOString()
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? { $date: null } : value.toISOString()
   if (value instanceof RegExp) return { $regex: value.source, $options: value.flags }
   if (value instanceof Uint8Array) return { $binary: Buffer.from(value).toString('base64') }
   if (Array.isArray(value)) return value.map(normalise)

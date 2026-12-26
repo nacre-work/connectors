@@ -25,6 +25,38 @@ export interface Item {
   /** Something that changes when the content changes — a blob hash, an ETag, an updated_at. Lets an unchanged item skip its fetch. */
   readonly version?: string
   readonly fields: Fields
+  /** The listing already decided this item is not to be sent. */
+  readonly skip?: Skipped
+  /**
+   * Field values this item was rendered with before, for a source that changed
+   * how it names a document: where the state holds a row under the former name
+   * and none under the present one, the former is kept, so an upgrade neither
+   * removes nor duplicates what is already indexed.
+   */
+  readonly former?: Fields
+}
+
+/**
+ * "Count this item, do not send it", with why. A class rather than a field name,
+ * because fields are the source's data — a column, a document key, a header —
+ * and nothing in that data may be able to say this.
+ */
+export class Skipped {
+  constructor(
+    readonly reason: SkipReason,
+    readonly detail: string,
+  ) {}
+}
+
+/**
+ * The source could not read **this one item**, and reading the others is not in
+ * question: an object the store refuses, a file that may not be downloaded. The
+ * sweep counts it as failed, keeps what the index holds of it, and goes on.
+ * Anything else `fetch` throws is the source itself failing, which ends the
+ * sweep without removing anything.
+ */
+export class ItemUnreadable extends Error {
+  override readonly name = 'ItemUnreadable'
 }
 
 export interface Source {
@@ -32,13 +64,11 @@ export interface Source {
   list(): AsyncIterable<Item>
   /**
    * The expensive part — fields the listing did not carry, the content among
-   * them. Three field names are the engine's rather than the mapping's:
-   * `skip` (a `SkipReason`, with `skip_detail`) counts the item instead of
-   * mapping it; and `bytes` (a `Uint8Array`) with `content_type` carries a
-   * binary document — a PDF, an office file — which goes to the index as a
+   * them — or a `Skipped`. `bytes` (a `Uint8Array`) with `content_type` carries
+   * a binary document — a PDF, an office file — which goes to the index as a
    * file under that type instead of through the `content` template.
    */
-  fetch(item: Item): Promise<Fields>
+  fetch(item: Item): Promise<Fields | Skipped>
 }
 
 export type MetadataValue = string | number | boolean | readonly (string | number | boolean)[]
@@ -134,7 +164,10 @@ export const MAX_WAIT_SECONDS = 60
 /** How many short waits one request is given before the sweep pauses instead. */
 export const MAX_WAITS = 3
 
-export type SkipReason = 'layer_missing' | 'rejected' | 'missing_field' | 'empty' | 'oversize' | 'binary' | 'unmapped'
+export type SkipReason = 'layer_missing' | 'rejected' | 'missing_field' | 'empty' | 'oversize' | 'binary' | 'unmapped' | 'unreadable' | 'duplicate'
+
+/** The skips an item's own bytes decide, which are the only ones worth remembering by version. */
+const REMEMBERED: ReadonlySet<string> = new Set<SkipReason>(['missing_field', 'empty', 'oversize', 'binary', 'unreadable'])
 
 export interface SweepReport {
   readonly sweep: number
@@ -163,7 +196,7 @@ export interface SweepReport {
 
 export interface Reporter {
   skipped(reason: SkipReason, item: string, detail: string): void
-  failed(verb: 'add' | 'remove', item: string, detail: string): void
+  failed(verb: 'read' | 'add' | 'remove', item: string, detail: string): void
   /** Once per pause: the index refused for longer than a sweep waits, and sending stops until `resumeAt`. */
   paused(verb: 'add' | 'remove', item: string, retryAfterSeconds: number | undefined, detail: string): void
 }
@@ -184,7 +217,6 @@ export interface SweepOptions {
   readonly now?: () => Date
   /** How a short wait is slept; a seam so the suite does not sit through one. */
   readonly sleep?: (ms: number) => Promise<void>
-  /** A source may carry a `skip` field naming a reason the engine should count rather than map. */
   readonly maxBytes?: number
 }
 
@@ -209,23 +241,26 @@ export async function sweep(options: SweepOptions): Promise<SweepReport> {
   let complete = false
   let error: string | undefined
 
-  // While the index is out of room, nothing is sent and the listing goes on:
-  // a listing that completes is what licenses removal, and it costs the index
-  // nothing. `Infinity` is a refusal that named no time — paused for the rest
-  // of this sweep. A pause that expires mid-sweep resumes sending, so a long
-  // listing over a busy index still moves as fast as the index allows.
-  let pausedUntil: number | undefined
-  const paused = (): boolean => {
-    if (pausedUntil === undefined) return false
-    if (now().getTime() < pausedUntil) return true
-    pausedUntil = undefined
+  // While the index is out of room for a verb, nothing of it is sent and the
+  // listing goes on: a listing that completes is what licenses removal, and it
+  // costs the index nothing. `Infinity` is a refusal that named no time —
+  // paused for the rest of this sweep. A pause that expires mid-sweep resumes
+  // sending, so a long listing over a busy index still moves as fast as the
+  // index allows. Adds and removes pause apart: a spent ingest budget says
+  // nothing about removals, and a steady inflow must not hold them back forever.
+  const pausedUntil: { add?: number; remove?: number } = {}
+  const paused = (verb: 'add' | 'remove'): boolean => {
+    const until = pausedUntil[verb]
+    if (until === undefined) return false
+    if (now().getTime() < until) return true
+    delete pausedUntil[verb]
     return false
   }
   const DEFERRED = Symbol('deferred')
   /** One request to the index, sitting through a short refusal and pausing on a long one. */
   const withRoom = async <T>(verb: 'add' | 'remove', item: string, call: () => Promise<T>): Promise<T | typeof DEFERRED> => {
     for (let waits = 0; ; waits++) {
-      if (paused()) return DEFERRED
+      if (paused(verb)) return DEFERRED
       try {
         return await call()
       } catch (e) {
@@ -237,24 +272,64 @@ export async function sweep(options: SweepOptions): Promise<SweepReport> {
           await sleep(Math.max(1, seconds) * 1000)
           continue
         }
-        pausedUntil = seconds === undefined ? Number.POSITIVE_INFINITY : now().getTime() + seconds * 1000
+        pausedUntil[verb] = seconds === undefined ? Number.POSITIVE_INFINITY : now().getTime() + seconds * 1000
         report.paused(verb, item, seconds, e.message)
         return DEFERRED
       }
     }
   }
 
+  // Which document each item of this sweep named. A second item naming one
+  // already taken is not sent: it would replace the first one's text, and a
+  // name a source's writer can choose — a header, a key, a file name — would
+  // let them replace somebody else's.
+  const claimed = new Set<string>()
+  const claim = (key: DocumentKey): boolean => {
+    const k = JSON.stringify([key.layer, key.externalId])
+    if (claimed.has(k)) return false
+    claimed.add(k)
+    return true
+  }
+  const keep = (key: DocumentKey | undefined): void => {
+    if (key !== undefined) state.markSeen(id, key.layer, key.externalId)
+  }
+  // Set where an item could not be read and nothing names its document: any
+  // row might be its, so this sweep removes none.
+  let blind = false
+  const unreadable = (itemId: string, key: DocumentKey | undefined, e: unknown): void => {
+    if (key === undefined) blind = true
+    keep(key)
+    failed += 1
+    report.failed('read', itemId, e instanceof Error ? e.message : String(e))
+  }
+
   try {
-    for await (const item of source.list()) {
+    for await (const listedItem of source.list()) {
       listed += 1
+      const item = underFormerName(state, mapping, listedItem)
+      const key = keyFromListing(mapping, item)
+      if (item.skip !== undefined) {
+        if (item.skip.reason === 'unreadable') {
+          if (key === undefined) blind = true
+          keep(key)
+        }
+        skip(item.skip.reason, item.id, item.skip.detail)
+        continue
+      }
+      if (key !== undefined && !claim(key)) {
+        skip('duplicate', item.id, duplicateOf(key))
+        continue
+      }
       // Where a cheap version is offered and the row remembers it, the fetch
       // and the hash are both skipped: a git tree lists thousands of blobs and
       // reads none that did not move.
-      const remembered = item.version === undefined ? undefined : rememberedByVersion(state, mapping, item)
-      if (remembered !== undefined) {
-        state.markSeen(id, remembered.layer, remembered.externalId)
-        unchanged += 1
-        continue
+      if (item.version !== undefined && key !== undefined) {
+        const row = state.get(key.layer, key.externalId)
+        if (row?.sourceVersion === item.version) {
+          keep(key)
+          unchanged += 1
+          continue
+        }
       }
 
       // A skip the source decided last time, from these same bytes: a
@@ -262,44 +337,55 @@ export async function sweep(options: SweepOptions): Promise<SweepReport> {
       // on every sweep. Only what the bytes decided — the index's refusals
       // are asked again, because a missing layer may exist next sweep.
       const known = item.version === undefined ? undefined : state.skipFor(item.id, item.version)
-      if (known !== undefined) {
+      if (known !== undefined && REMEMBERED.has(known.reason)) {
         state.rememberSkip(id, item.id, item.version as string, known.reason, known.detail)
+        if (known.reason === 'unreadable') keep(key)
         skip(known.reason as SkipReason, item.id, known.detail)
         continue
       }
       // Paused, and the listing alone names the document: keep its row from
       // being removed and fetch nothing — a bucket of a hundred thousand
       // objects is not downloaded every sweep only to be held back.
-      if (paused()) {
-        const key = keyFromListing(mapping, item)
-        if (key !== undefined) {
-          const row = state.get(key.layer, key.externalId)
-          if (row !== undefined) state.markSeen(id, row.layer, row.externalId)
-          deferred += 1
-          continue
-        }
+      if (paused('add') && key !== undefined) {
+        keep(key)
+        deferred += 1
+        continue
       }
       // Decided by the bytes, so remembered by the version where there is one.
       const skipByBytes = (reason: SkipReason, detail: string): void => {
         if (item.version !== undefined) state.rememberSkip(id, item.id, item.version, reason, detail)
+        // Unreadable is not gone: what the index holds of it stays.
+        if (reason === 'unreadable') keep(key)
         skip(reason, item.id, detail)
       }
 
+      let fetched: Fields | Skipped
+      try {
+        fetched = await source.fetch(item)
+      } catch (e) {
+        if (!(e instanceof ItemUnreadable)) throw e
+        unreadable(item.id, key, e)
+        continue
+      }
+      if (fetched instanceof Skipped) {
+        skipByBytes(fetched.reason, fetched.detail)
+        continue
+      }
       let mapped: Mapped
       try {
-        const fetched = await source.fetch(item)
-        const fields = { ...item.fields, ...fetched }
-        if (typeof fields['skip'] === 'string') {
-          skipByBytes(fields['skip'] as SkipReason, String(fields['skip_detail'] ?? ''))
-          continue
-        }
-        mapped = render(mapping, fields, options.provenance)
+        mapped = render(mapping, { ...item.fields, ...fetched }, options.provenance)
       } catch (e) {
         if (e instanceof MissingField) {
           skipByBytes('missing_field', e.field)
           continue
         }
-        throw e
+        unreadable(item.id, key, e)
+        continue
+      }
+      // A name only the fetched fields could give is claimed now.
+      if ((key === undefined || key.layer !== mapped.layer || key.externalId !== mapped.externalId) && !claim(mapped)) {
+        skip('duplicate', item.id, duplicateOf(mapped))
+        continue
       }
       // What the index is sent is either text or bytes, and the bounds are
       // asked of whichever it is: an empty file is as much nothing as an
@@ -358,7 +444,7 @@ export async function sweep(options: SweepOptions): Promise<SweepReport> {
   if (complete) {
     state.finishSweep(id, now())
     state.pruneSkips(id)
-    for (const row of state.unseen(id)) {
+    for (const row of blind ? [] : state.unseen(id)) {
       try {
         // A removal held back stays in the state, unseen, and the next
         // complete sweep finds it gone again and removes it then.
@@ -388,31 +474,41 @@ export async function sweep(options: SweepOptions): Promise<SweepReport> {
     skipped,
     failed,
     deferred,
-    resumeAt: paused() && Number.isFinite(pausedUntil) ? new Date(pausedUntil as number).toISOString() : null,
+    resumeAt: resumeAt(paused('add') ? pausedUntil.add : undefined, paused('remove') ? pausedUntil.remove : undefined),
     error,
   }
 }
 
-/**
- * The row for an item whose version has not moved — found by rendering only
- * the layer and the external id, which a source's listing fields must be able
- * to produce. A template that needs a fetched field for either of those
- * disables the cheap path rather than breaking it.
- */
-function rememberedByVersion(state: State, mapping: Mapping, item: Item) {
-  const key = keyFromListing(mapping, item)
-  if (key === undefined) return undefined
-  const row = state.get(key.layer, key.externalId)
-  return row !== undefined && row.sourceVersion === item.version ? row : undefined
+interface DocumentKey {
+  readonly layer: string
+  readonly externalId: string
+}
+
+const duplicateOf = (key: DocumentKey): string => `another item of this sweep is already ${key.layer}/${key.externalId}`
+
+/** The later of the pauses still standing that named a time. */
+function resumeAt(...until: (number | undefined)[]): string | null {
+  const times = until.filter((t): t is number => t !== undefined && Number.isFinite(t))
+  return times.length === 0 ? null : new Date(Math.max(...times)).toISOString()
+}
+
+/** See `Item.former`. */
+function underFormerName(state: State, mapping: Mapping, item: Item): Item {
+  if (item.former === undefined) return item
+  const before: Item = { ...item, fields: { ...item.fields, ...item.former } }
+  const now = keyFromListing(mapping, item)
+  const then = keyFromListing(mapping, before)
+  if (now === undefined || then === undefined) return item
+  return state.get(now.layer, now.externalId) === undefined && state.get(then.layer, then.externalId) !== undefined ? before : item
 }
 
 /** The document an item names, from its listing fields alone — or undefined where the mapping needs a fetched field to say. */
-function keyFromListing(mapping: Mapping, item: Item): { layer: string; externalId: string } | undefined {
+function keyFromListing(mapping: Mapping, item: Item): DocumentKey | undefined {
   try {
     return { layer: mapping.layer.render(item.fields), externalId: mapping.externalId.render(item.fields) }
-  } catch (e) {
-    if (e instanceof MissingField) return undefined
-    throw e
+  } catch {
+    // Whatever is wrong with the fields is said again, by name, when the item is mapped.
+    return undefined
   }
 }
 
