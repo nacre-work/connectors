@@ -55,7 +55,7 @@ jobs:
     name: cla
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The whole history of both sides. The default shallow clone has no
           # merge base, so `git log base..head` returns every commit ever made
@@ -66,7 +66,9 @@ jobs:
       # request still cannot sign itself. A dispatch names the base explicitly
       # and the head is whatever ref it ran on.
       - name: Everyone who wrote this has signed
-        run: |
-          node .github/scripts/check-cla.mjs \
-            "origin/${{ github.base_ref || inputs.base }}" \
-            "${{ github.event.pull_request.head.sha || github.sha }}"
+        # Through the environment: a branch name or a dispatch input written
+        # into the script would be read by the shell as part of it.
+        env:
+          BASE_REF: ${{ github.base_ref || inputs.base }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: node .github/scripts/check-cla.mjs "origin/$BASE_REF" "$HEAD_SHA"
