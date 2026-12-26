@@ -77,7 +77,10 @@ else {
 
 const workflow = read('.github/workflows/cla.yml')
 if (workflow === undefined) fail('.github/workflows/cla.yml is missing: the agreement is stated and nothing enforces it')
-else if (!workflow.includes('node .github/scripts/check-cla.mjs')) fail('.github/workflows/cla.yml does not run .github/scripts/check-cla.mjs')
+// The base branch's copy is what runs, so that a pull request cannot rewrite
+// the check it is judged by: both lines, since either alone runs nothing of it.
+else if (!workflow.includes('git show "$BASE:.github/scripts/check-cla.mjs"') || !workflow.includes('node "$RUNNER_TEMP/check-cla.mjs"'))
+  fail('.github/workflows/cla.yml does not run the base branch’s .github/scripts/check-cla.mjs')
 
 const notice = read('NOTICE')
 if (notice === undefined || !notice.includes('Nacre')) fail('NOTICE is missing or does not name Nacre, and CLA.md defines the Owner by the LICENSE and NOTICE files of this repository')
