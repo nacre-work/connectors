@@ -125,8 +125,8 @@ importers:
   packages/kit:
     dependencies:
       '@nacre.work/sdk':
-        specifier: ^0.41.7
-        version: 0.41.7
+        specifier: ^0.41.8
+        version: 0.41.8
     devDependencies:
       '@types/node':
         specifier: ^24.19.5
@@ -296,8 +296,8 @@ packages:
   '@mongodb-js/saslprep@1.6.6':
     resolution: {integrity: sha512-8YBBSPM/akRk9Rw8UKWfI4v9vLsNVWq+93+Wp6eI4VW8gORXvht99dVQtAk7O5pX0YIxEMfXXi4XLIrJal7h6g==}
 
-  '@nacre.work/sdk@0.41.7':
-    resolution: {integrity: sha512-U/adGgmizf9HxiwtjEkuGWLgAtGQilXg8zv2Hfn3mKD2HyA4w2/nvJAuppdXk1nPO7mnDi4fA25SKsSQ9Iq3ow==}
+  '@nacre.work/sdk@0.41.8':
+    resolution: {integrity: sha512-mQFo4j55JyQZh1fBbdlPMqNcNQf4JLL0FWgAGI0SwuFNSoOLw0wdefA6NAyR684dK0k2HK2KADcH1rNbjRqG0w==}
     engines: {node: '>=22'}
 
   '@oxc-project/types@0.163.0':
@@ -1635,7 +1635,7 @@ snapshots:
     dependencies:
       sparse-bitfield: 3.0.3
 
-  '@nacre.work/sdk@0.41.7': {}
+  '@nacre.work/sdk@0.41.8': {}
 
   '@oxc-project/types@0.163.0': {}
 

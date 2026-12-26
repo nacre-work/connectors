@@ -17,7 +17,7 @@
 name: connectors-live
 
 x-core: &core
-  image: ghcr.io/nacre-work/nacre:0.41.7
+  image: ghcr.io/nacre-work/nacre:0.41.8
   environment: &env
     NACRE_ENV: development
     NACRE_CANONICAL_URL: http://localhost:8080
@@ -78,7 +78,7 @@ services:
       parser: { condition: service_started }
       stub-embedder: { condition: service_healthy }
   parser:
-    image: ghcr.io/nacre-work/nacre-parser:0.41.7
+    image: ghcr.io/nacre-work/nacre-parser:0.41.8
     expose: ["8090"]
   stub-embedder:
     image: ${LIVE_NODE_IMAGE:-node:24-alpine}
