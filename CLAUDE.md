@@ -142,7 +142,17 @@ mail), which under UID identity is a removal and an add of two documents and
 under `Message-ID` identity is a change to one. A message with no `Message-ID`
 falls back to `uidvalidity:uid`; a folder the server rebuilt re-versions every
 message, and that is correct and cheap, because the hash still decides whether
-the index is touched. The listing reads the **body structure** beside the
+the index is touched. But the sender writes the `Message-ID`, so it is never
+the whole `external_id`: a prefix of mailbox and folder keeps it from naming
+anybody else's document, a second claim in the folder is kept apart by its
+UID, and a document indexed before that keeps the bare id (`Item.former`). The
+same reasoning is `IMAP_ALLOWED_LAYERS`: a header may choose a layer only from
+a list the operator wrote. And the engine holds the general form for every
+source — a field is data (`Skipped` is a class no column can forge), one
+`(layer, external_id)` is claimed once a sweep, and an item that cannot be
+read (`ItemUnreadable`) fails by itself while a failing source still ends the
+sweep.
+The listing reads the **body structure** beside the
 envelope and the headers, so an attachment's name and declared type are known
 without a byte of body downloaded, and an attachment the format table admits
 is a document of its own (`<message id>/<filename>`) in the message's layer —

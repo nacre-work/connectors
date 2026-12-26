@@ -14,11 +14,18 @@
  * The message source is `fetchOne` with `source: true`, bounded before it is
  * asked by the size the listing carried.
  */
+import { ItemUnreadable } from '@nacre.work/connector-kit'
 import { ImapFlow, type MessageAddressObject, type MessageStructureObject } from 'imapflow'
 import type { Address, AttachedPart, Folder, ImapUrl, Mailbox, MailboxMessage } from './source.js'
 
 /** How many messages one FETCH describes; a folder of a hundred thousand is five hundred round trips, not one answer held in memory. */
 const PAGE = 200
+/**
+ * How much of a header block the listing asks for. A sender decides how long
+ * one is, and a page of them is held at once; a template reads the first
+ * kilobytes.
+ */
+const HEADER_BYTES = 65_536
 
 export function imapMailbox(o: ImapUrl): Mailbox {
   return {
@@ -50,7 +57,7 @@ export function imapMailbox(o: ImapUrl): Mailbox {
           for (let i = 0; i < uids.length; i += PAGE) {
             const page = await client.fetchAll(
               uids.slice(i, i + PAGE),
-              { uid: true, size: true, envelope: true, headers: true, bodyStructure: true },
+              { uid: true, size: true, envelope: true, bodyParts: [{ key: 'header', start: 0, maxLength: HEADER_BYTES }], bodyStructure: true },
               { uid: true },
             )
             for (const m of page) {
@@ -72,8 +79,10 @@ export function imapMailbox(o: ImapUrl): Mailbox {
         },
         async source(uid) {
           const m = await client.fetchOne(String(uid), { source: true }, { uid: true })
+          // Expunged since the listing, or refused: this message and no other.
+          // A lost connection throws from the call above and ends the sweep.
           if (m === false || m === undefined || m.source === undefined) {
-            throw new Error(`message ${String(uid)} in ${JSON.stringify(o.folder)} could not be downloaded`)
+            throw new ItemUnreadable(`message ${String(uid)} in ${JSON.stringify(o.folder)} could not be downloaded`)
           }
           return new Uint8Array(m.source)
         },

@@ -101,8 +101,8 @@ describe('the REST client', () => {
       { id: 'f1', name: 'leave.md', mimeType: 'text/markdown', md5Checksum: 'abc', size: 12, version: '3', modifiedTime: '2026-01-01T00:00:00Z' },
       { id: 'd1', name: 'budget', mimeType: 'application/vnd.google-apps.document', md5Checksum: undefined, size: undefined, version: '7', modifiedTime: '2026-01-02T00:00:00Z' },
     ])
-    expect(await drive.download('f1')).toEqual(new TextEncoder().encode('hello'))
-    expect(await drive.export('d1', 'application/x-docx')).toEqual(new Uint8Array([0x50, 0x4b]))
+    expect(await drive.download('f1', 1024)).toEqual(new TextEncoder().encode('hello'))
+    expect(await drive.export('d1', 'application/x-docx', 1024)).toEqual(new Uint8Array([0x50, 0x4b]))
 
     // One token exchange, carrying the assertion as the jwt-bearer grant, with the delegated user in it.
     const exchanges = api.requests.filter((r) => r.url.toString() === TOKEN_URL)

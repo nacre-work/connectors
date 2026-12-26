@@ -34,7 +34,8 @@ export function globToRegExp(glob: string): RegExp {
       i += 1
     }
   }
-  return new RegExp(`${re}$`)
+  // `s`: a path may hold a newline, and `**` has to cross it like anything else.
+  return new RegExp(`${re}$`, 's')
 }
 
 export function matchesGlob(path: string, glob: string): boolean {

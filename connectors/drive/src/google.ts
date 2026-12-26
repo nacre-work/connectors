@@ -24,7 +24,7 @@
  */
 import { createPrivateKey, createSign, type KeyObject } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { ConfigError } from '@nacre.work/connector-kit'
+import { ConfigError, ItemUnreadable, readCapped } from '@nacre.work/connector-kit'
 import type { Drive, DriveFile } from './source.js'
 
 export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.readonly'
@@ -147,8 +147,23 @@ export function googleDrive(o: GoogleDriveOptions): Drive {
     const url = new URL(`${api}${path}`)
     for (const [k, v] of Object.entries(query)) url.searchParams.set(k, v)
     const res = await call(url, { headers: { authorization: `Bearer ${await bearer()}` } })
-    if (!res.ok) throw new Error(`${path} answered ${String(res.status)}: ${await reason(res)}`)
+    if (!res.ok) throw new Refusal(res.status, path, await res.text().catch(() => ''))
     return res
+  }
+
+  /** One file's bytes, up to the cap; a refusal about that file alone does not end the sweep. */
+  const bytesOf = async (path: string, query: Record<string, string>, maxBytes: number): Promise<Uint8Array | undefined> => {
+    let res: Response
+    try {
+      res = await get(path, query)
+    } catch (e) {
+      if (!(e instanceof Refusal)) throw e
+      // Larger than Drive will export is the same verdict as larger than the cap.
+      if (e.reason === 'exportSizeLimitExceeded') return undefined
+      if (e.status === 404 || PER_FILE.has(e.reason)) throw new ItemUnreadable(e.message)
+      throw e
+    }
+    return res.body === null ? new Uint8Array() : readCapped(res.body as AsyncIterable<Uint8Array>, maxBytes)
   }
 
   return {
@@ -159,6 +174,9 @@ export function googleDrive(o: GoogleDriveOptions): Drive {
           q: `'${folderId.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}' in parents and trashed=false`,
           fields: FIELDS,
           pageSize: '1000',
+          // Where two files make one path the first listed keeps it, so the
+          // older one comes first and a later upload cannot take its place.
+          orderBy: 'createdTime',
           supportsAllDrives: 'true',
           includeItemsFromAllDrives: 'true',
           ...(o.sharedDrive === undefined ? {} : { corpora: 'drive', driveId: o.sharedDrive }),
@@ -182,14 +200,48 @@ export function googleDrive(o: GoogleDriveOptions): Drive {
         pageToken = typeof page.nextPageToken === 'string' && page.nextPageToken !== '' ? page.nextPageToken : undefined
       } while (pageToken !== undefined)
     },
-    async download(fileId: string) {
-      const res = await get(`/drive/v3/files/${encodeURIComponent(fileId)}`, { alt: 'media', supportsAllDrives: 'true' })
-      return new Uint8Array(await res.arrayBuffer())
+    download(fileId: string, maxBytes: number) {
+      return bytesOf(`/drive/v3/files/${encodeURIComponent(fileId)}`, { alt: 'media', supportsAllDrives: 'true' }, maxBytes)
     },
-    async export(fileId: string, mimeType: string) {
-      const res = await get(`/drive/v3/files/${encodeURIComponent(fileId)}/export`, { mimeType })
-      return new Uint8Array(await res.arrayBuffer())
+    export(fileId: string, mimeType: string, maxBytes: number) {
+      return bytesOf(`/drive/v3/files/${encodeURIComponent(fileId)}/export`, { mimeType }, maxBytes)
     },
+  }
+}
+
+/**
+ * Drive's reasons that are about one file. A `403` is also how it says a rate
+ * or a daily limit is spent, which is the whole Drive and ends the sweep — so
+ * this is a list of what may be passed over and not of what may not.
+ */
+const PER_FILE = new Set([
+  'cannotDownload',
+  'cannotDownloadFile',
+  'cannotDownloadAbusiveFile',
+  'cannotExportFile',
+  'fileNotDownloadable',
+  'fileNotExportable',
+  'insufficientFilePermissions',
+  'appNotAuthorizedToFile',
+  'downloadQuotaExceeded',
+])
+
+class Refusal extends Error {
+  readonly reason: string
+  constructor(
+    readonly status: number,
+    path: string,
+    body: string,
+  ) {
+    super(`${path} answered ${String(status)}: ${body.split('\n').map((l) => l.trim()).join(' ').slice(0, 200)}`)
+    let reason = ''
+    try {
+      const parsed = JSON.parse(body) as { error?: { errors?: { reason?: unknown }[] } }
+      reason = String(parsed.error?.errors?.[0]?.reason ?? '')
+    } catch {
+      // Not Drive's error shape: nothing says it is about one file.
+    }
+    this.reason = reason
   }
 }
 

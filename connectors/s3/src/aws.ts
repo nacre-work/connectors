@@ -10,6 +10,7 @@
  * endpoint and path-style addressing, which is what the live run uses.
  */
 import { GetObjectCommand, ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3'
+import { readCapped } from '@nacre.work/connector-kit'
 import type { ObjectStore, StoredObject } from './source.js'
 
 export interface AwsStoreOptions {
@@ -47,10 +48,15 @@ export function awsStore(o: AwsStoreOptions): ObjectStore {
         token = page.IsTruncated === true ? page.NextContinuationToken : undefined
       } while (token !== undefined)
     },
-    async get(key: string) {
+    async get(key: string, maxBytes: number) {
       const object = await client.send(new GetObjectCommand({ Bucket: o.bucket, Key: key }))
-      const bytes = (await object.Body?.transformToByteArray()) ?? new Uint8Array()
-      return { bytes, contentType: object.ContentType }
+      const body = object.Body as (AsyncIterable<Uint8Array> & { destroy?: () => void }) | undefined
+      if ((object.ContentLength ?? 0) > maxBytes) {
+        body?.destroy?.()
+        return 'oversize'
+      }
+      const bytes = body === undefined ? new Uint8Array() : await readCapped(body, maxBytes)
+      return bytes === undefined ? 'oversize' : { bytes, contentType: object.ContentType }
     },
   }
 }

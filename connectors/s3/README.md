@@ -20,7 +20,7 @@ also reads:
 | variable | meaning | default |
 |---|---|---|
 | `S3_BUCKET` | The bucket | required |
-| `S3_PREFIX` | Only keys under it are listed; it is stripped from the path the rules and fields see | empty |
+| `S3_PREFIX` | Only keys under it are listed; it is stripped, with the one `/` after it, from the path the rules and fields see. It is a string prefix: end it with `/` to mean a folder | empty |
 | `S3_REGION` | The region the client signs for | `us-east-1` |
 | `S3_ENDPOINT` | The store's URL, for MinIO or another S3-compatible store. Unset means AWS | unset |
 | `S3_FORCE_PATH_STYLE` | `true` for a store that addresses buckets by path rather than by host — MinIO does | `false` |
@@ -45,6 +45,13 @@ text, and an object that is neither is skipped as `binary`. A binary document
 needs the Nacre deployment to have object storage (`NACRE_S3_*`), which is the
 index's rule and not this connector's: without it every file is refused and
 counted as `rejected`, with the server's reason in the log.
+
+An object the store lists and then refuses — gone, archived, encrypted with a
+key the connector cannot use — is counted as `failed`, whatever the index holds
+of it is kept, and the sweep goes on. Two keys that make one path (`hr` over
+`hr/a` and `hra`) are one document, the first listed. (Upgrading from 0.2.2 or earlier, a
+key with a doubled slash after the prefix keeps it in its path, so that
+document is removed under the old id and added under the new one.)
 
 Every document carries `metadata.path`, `metadata.ext`, `metadata.bucket` and
 `metadata.key` beside the shared `connector` and `source`. The credential never

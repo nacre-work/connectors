@@ -43,7 +43,10 @@ reads `{"author": {"name": "Dana"}}`. The name has to be one the language can
 spell — lower-case letters, digits and underscores — so a field such as
 `createdAt` is reachable by `MONGO_ID` and `MONGO_VERSION`, which read a path
 directly, and not by a template. One field is the connector's: `doc_id`, the
-identity as rendered, which shadows a document field of that name.
+identity as rendered, which shadows a document field of that name. A document
+that cannot be rendered at all is skipped as `unreadable`, and two that render
+one `external_id` in one layer — an `ObjectId` and a string of the same hex —
+are one document, the first listed; the other is skipped as `duplicate`.
 
 What a template sees of a value:
 

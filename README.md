@@ -60,6 +60,18 @@ not `0`, because the index is not yet what the source says, and not `1`,
 because nothing is wrong. The fix for a sync that keeps deferring is a higher
 limit for the organization, which is the operator's to set, or patience.
 
+**What one item cannot do to the rest.** An item the connector cannot read —
+the store refuses that object, the parser refuses that message — is counted
+(`failed`, or the skip reason `unreadable`), whatever the index already holds
+of it is kept, and the sweep goes on, removals included. Where nothing but the
+refused item could say which document it is, that sweep removes nothing. A
+failure of the source itself — an expired credential, a throttle, a dropped
+connection — ends the sweep and removes nothing. Two items of one sweep naming
+the same `(layer, external_id)` are not both sent: the first listed is the
+document, the other is skipped as `duplicate` and named in the log. And what a
+source holds is only ever data: a column or a field called `skip` is a field
+like any other.
+
 Every document carries `metadata.connector` and `metadata.source`, so a search
 can be narrowed to what one connector brought, and a layer's directory can say
 where a document came from.
@@ -71,7 +83,9 @@ counts, running totals, the layers touched and the source with its credential
 stripped. 2 added `deferred` and `resumeAt` to the sweep and `deferred` to the
 totals; every key 1 carried is still there under its name. `GET /metrics` is the same in Prometheus's shape, every name prefixed
 `nacre_connector_`. Both are unauthenticated on purpose: nothing in them is a
-secret and the port is the operator's network. There is no dashboard here; a
+secret and the port is the operator's network. For the same reason a listing
+that failed is reported there as failed and no more; the driver's or the API's
+own message, which may quote an account or a value, is in the log. There is no dashboard here; a
 Grafana over `/metrics` is the intended one, and a fleet view is a separate
 product's.
 

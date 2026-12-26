@@ -5,7 +5,7 @@
 import { createRequire } from 'node:module'
 import { boolean, compile, ConfigError, integer, optional, required, runConnector } from '@nacre.work/connector-kit'
 import { imapMailbox } from './imap.js'
-import { ImapSource, parseImapUrl, parseSince } from './source.js'
+import { ImapSource, namespaceOf, parseAllowedLayers, parseImapUrl, parseSince } from './source.js'
 
 const { version } = createRequire(import.meta.url)('../package.json') as { version: string }
 
@@ -15,6 +15,7 @@ const since = parseSince(optional('IMAP_SINCE', ''))
 // Compiled here so a malformed template is refused by the variable's name;
 // the mapping below reads what these render.
 const layer = compile(required('IMAP_LAYER'), 'IMAP_LAYER')
+const allowedLayers = parseAllowedLayers(optional('IMAP_ALLOWED_LAYERS', ''), layer)
 const title = compile(optional('IMAP_TITLE', '${subject|(no subject)}'), 'IMAP_TITLE')
 const maxBytes = integer('IMAP_MAX_BYTES', 10_485_760, { min: 1024 })
 
@@ -59,6 +60,8 @@ await runConnector({
     return new ImapSource({
       mailbox: imapMailbox(mailbox),
       folder: mailbox.folder,
+      namespace: namespaceOf(mailbox.user, mailbox.folder),
+      allowedLayers,
       since,
       layer,
       title,

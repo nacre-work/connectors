@@ -41,9 +41,16 @@ Globs and the path fields are the git connector's: `*` and `?` never cross a
 `/`, `**` matches any number of segments, and a path offers `path`, `name`,
 `dir`, `ext` and `top`, plus `file_id`, `mime_type`, `size`, `modified_time`
 and `md5` here. The path is the file's name under each folder's name, so a
-folder *Policies* holding *Leave.pdf* is `Policies/Leave.pdf`; two files with
-one name in one folder, which Drive allows, are one `external_id`, and the
-last one listed is the document.
+folder *Policies* holding *Leave.pdf* is `Policies/Leave.pdf`. A `/` inside a
+name, which Drive also allows, is written `%2F`, so it cannot pass for a
+folder. Two files with one name in one folder are one `external_id`: the one
+created first is the document and the other is skipped as `duplicate`.
+(Upgrading from 0.2.2 or earlier, a file with a `/` in its name is removed under the old
+path and added under the new one.)
+
+A file Drive will not let the account download or export is counted as
+`failed` and whatever the index holds of it is kept; the sweep goes on.
+`DRIVE_MAX_BYTES` also bounds what is read off the wire.
 
 **A Google document goes up as the file it exports to.** A Google Doc has no
 bytes to download, so it is exported as Word, a Sheet as Excel and a Slides

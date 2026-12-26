@@ -4,13 +4,14 @@
  */
 import { createRequire } from 'node:module'
 import { integer, optional, required, runConnector } from '@nacre.work/connector-kit'
-import { driverFor, openQuery } from './db.js'
+import { driverFor, openQuery, parseTlsMode } from './db.js'
 import { column, parseMetadata, SqlSource } from './source.js'
 
 const { version } = createRequire(import.meta.url)('../package.json') as { version: string }
 
 const url = required('SQL_URL')
 driverFor(url)
+const tls = parseTlsMode(optional('SQL_TLS', 'verify'))
 const statement = required('SQL_QUERY')
 const idColumn = column('SQL_ID', optional('SQL_ID', 'id'))
 const versionRaw = process.env['SQL_VERSION']?.trim() || undefined
@@ -30,6 +31,6 @@ await runConnector({
     metadata: { ...parseMetadata(optional('SQL_METADATA', ''), 'SQL_METADATA'), row_id: `\${${idColumn}}` },
   },
   async open() {
-    return new SqlSource({ query: openQuery(url, statement), idColumn, versionColumn })
+    return new SqlSource({ query: openQuery(url, statement, tls), idColumn, versionColumn })
   },
 })
